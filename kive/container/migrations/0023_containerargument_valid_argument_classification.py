@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 def validate_existing_arguments(apps, schema_editor):
     ContainerArgument = apps.get_model('container', 'ContainerArgument')
-    bad = ContainerArgument.objects.exclude(
+    bad = ContainerArgument.objects.using(schema_editor.connection.alias).exclude(
         models.Q(type='I', position__isnull=False, allow_multiple=False)
         | models.Q(type='I', position__isnull=True)
         | models.Q(type='O', position__isnull=False)
@@ -15,7 +15,7 @@ def validate_existing_arguments(apps, schema_editor):
         raise RuntimeError(
             f"Found {len(ids)} ContainerArgument(s) with invalid classification "
             f"(OUTPUT+null position or INPUT+non-null position+multiple): "
-            f"IDs {ids}. Correct or remove these before applying the constraint."
+            f"IDs {ids}. Review these definitions before applying the constraint; do not delete historical data."
         )
 
 
