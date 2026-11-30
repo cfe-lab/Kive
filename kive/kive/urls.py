@@ -6,6 +6,7 @@ from container.ajax import ContainerFamilyViewSet, ContainerViewSet, ContainerAp
     ContainerRunViewSet, BatchViewSet, ContainerArgumentViewSet, ContainerLogViewSet
 from librarian.ajax import DatasetViewSet, ExternalFileDirectoryViewSet
 from kive.kive_router import KiveRouter
+from kive.server_version import version_view
 from portal.ajax import UserViewSet
 from portal.forms import LoginForm
 
@@ -131,5 +132,6 @@ urlpatterns = [
     re_path(r'^lookup$', librarian.views.lookup, name='lookup'),
 
     # Urls for django-rest-framework
+    re_path(r'^api/version/$', version_view, name='server_version'),
     re_path(r'^api/', include(router.urls), name='api_home'),
 ]
