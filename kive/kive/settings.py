@@ -22,6 +22,10 @@ import json
 
 from django.core.management.utils import get_random_secret_key
 
+from kive.server_version import discover_version
+
+KIVE_SERVER_VERSION = discover_version()
+
 # Turn this off in production!
 DEBUG = os.environ.get("KIVE_DEBUG", 'True').lower() != 'false'
 
