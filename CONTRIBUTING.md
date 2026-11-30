@@ -142,11 +142,16 @@ The CI workflow (`.github/workflows/build-and-test.yml`) runs:
 1. `pip install` + Django tests with PostgreSQL
 2. API tests
 3. End-to-end smoke test: `prepare-host` + `smoke-local-install` (VM mode)
+4. Previous-release PostgreSQL upgrade matrix, historical-data regression
+   tests and Django migration consistency check
 
 ## Deploying a release
 
 1. Make sure the code works in your development environment. Run the relevant
-   tests from the table above, or check that CI passed.
+   tests from the table above. **A green fresh-install CI run is not sufficient
+   for a release.** The PostgreSQL previous-release upgrade gate must pass
+   for the exact release commit, along with the regular CI and VM smoke tests.
+   See [Upgrade release checklist](docs/upgrade-release-checklist.md).
 2. Check if the `kiveapi` package needs a version bump by looking for new
    commits in the `api/` folder.
 3. Check that all issues in the current milestone are closed.
@@ -157,12 +162,14 @@ The CI workflow (`.github/workflows/build-and-test.yml`) runs:
    ./manage.py collectstatic -c --no-input
    cd ..
    tar -czvf static_root.tar.gz static_root
+   sha256sum static_root.tar.gz > static_root.tar.gz.sha256
    rm -rf static_root
    ```
 5. Review changes in `kive/settings.py` since the last release for new
    environment variables.
 6. [Create a release](https://github.com/cfe-lab/Kive/releases) on GitHub.
-   Use `vX.Y` as the tag. Attach `static_root.tar.gz` to the release.
+   Use `vX.Y` as the tag. Attach `static_root.tar.gz` and
+   `static_root.tar.gz.sha256` to the release.
 
 ### Production deployment
 
@@ -193,7 +200,12 @@ Then run the remaining steps on the server.
    Also back up the Kive media directories (`ContainerLogs`, `Containers`,
    `Datasets`) and the current installation at `/usr/local/share/Kive`.
 
-3. **Update the code and dependencies.**
+3. **Update the code and dependencies.** The in-place dependency
+   installation below is only appropriate when the existing Python runtime is
+   compatible with the new release. If the Python version changes (as in
+   0.17), skip the in-place pip command and switch to a separately prepared
+   virtualenv and matching mod_wsgi module during the maintenance window.
+   Retain the previous runtime for recovery.
    ```sh
    cd /usr/local/share/Kive
    sudo git fetch
@@ -202,7 +214,12 @@ Then run the remaining steps on the server.
    ```
 4. **Apply any new configuration.** Follow the release notes for this version.
    Pay attention to new environment variables identified in step 5 of the
-   preparation phase.
+   preparation phase. If the Python version changes, prepare a new virtualenv
+   and matching mod_wsgi module before the maintenance window. Do not use an
+   old Python ABI with the new virtualenv. Confirm the runtime on Slurm
+   workers, purge services, and backup helpers.
+   For 0.17, read the [upgrade release checklist](docs/upgrade-release-checklist.md)
+   before running migrations; the legacy argument approval is not a default.
 5. **Run database migrations.**
    ```sh
    sudo -iu kive bash -c 'cd /usr/local/share/Kive/kive && python manage.py migrate'
@@ -211,17 +228,23 @@ Then run the remaining steps on the server.
    Bash to source `/home/kive/.bash_profile`.  That profile sets the
    `KIVE_DB_*` environment variables and activates the virtual environment.
 
-6. **Deploy static assets.**
+6. **Deploy static assets.** First verify the release archive, stage its
+   contents separately, and preserve the existing static tree for rollback.
+   Do not discard the only working copy of the static files.
    Read the static root from the Kive user's environment, then deploy:
    ```sh
    STATIC_ROOT=$(sudo -iu kive bash -c 'printf "%s\n" "$KIVE_STATIC_ROOT"')
-   sudo rm -rf "$STATIC_ROOT"
-   sudo wget -O /tmp/static_root.tar.gz \
+   # Verify STATIC_ROOT is the expected absolute path before proceeding.
+   STAGE=$(sudo mktemp -d "$(dirname "$STATIC_ROOT")/kive-static-stage.XXXXXX")
+   sudo wget -O "$STAGE/static_root.tar.gz" \
      https://github.com/cfe-lab/Kive/releases/download/vX.Y/static_root.tar.gz
-   sudo tar --no-same-owner -xzf /tmp/static_root.tar.gz \
-     -C "$(dirname "$STATIC_ROOT")"
-   sudo mv "$(dirname "$STATIC_ROOT")/static_root" "$STATIC_ROOT"
-   sudo rm /tmp/static_root.tar.gz
+   # Verify the release checksum and archive contents before extracting.
+   sudo tar --no-same-owner -xzf "$STAGE/static_root.tar.gz" -C "$STAGE"
+   # Inspect the staged tree before moving either directory.
+   sudo mv -T "$STATIC_ROOT" "$STATIC_ROOT.pre-upgrade-$(date +%Y%m%d%H%M%S)"
+   sudo mv -T "$STAGE/static_root" "$STATIC_ROOT"
+   sudo rm "$STAGE/static_root.tar.gz"
+   sudo rmdir "$STAGE"
    ```
    See `cluster-setup/README.md` for production deployment details.
 7. **Restart services.**

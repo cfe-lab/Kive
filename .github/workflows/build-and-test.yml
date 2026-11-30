@@ -90,6 +90,75 @@ jobs:
         with:
           directory: api
 
+  upgrade-postgres:
+    name: Upgrade PostgreSQL from v0.16.2 (0021 already applied = ${{ matrix.preapply-0021 }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        preapply-0021: ['no', 'yes']
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kive_release_upgrade_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      KIVE_DB_NAME: kive_release_upgrade_test
+      KIVE_DB_USER: postgres
+      KIVE_DB_PASSWORD: postgres
+      KIVE_DB_HOST: localhost
+      KIVE_MEDIA_ROOT: /tmp/kive-upgrade-media
+      KIVE_STATIC_ROOT: /tmp/kive-upgrade-static
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.7.17'
+      - name: Install and migrate the previous release
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/kive-previous" v0.16.2
+          python -m pip install -r "$RUNNER_TEMP/kive-previous/requirements.txt"
+          if [ "${{ matrix.preapply-0021 }}" = yes ]; then
+            cp kive/container/migrations/0021_containerdataset_multi_position.py \
+              "$RUNNER_TEMP/kive-previous/kive/container/migrations/"
+          fi
+          cd "$RUNNER_TEMP/kive-previous/kive"
+          python manage.py migrate --noinput
+          PYTHONPATH="$PWD" python "$GITHUB_WORKSPACE/utils/check_release_upgrade.py" \
+            seed "$RUNNER_TEMP/kive-upgrade-fixture.json"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install candidate runtime
+        run: python -m pip install -r requirements.txt
+      - name: Upgrade without external data repairs
+        working-directory: kive
+        run: |
+          export KIVE_MIGRATE_NORMALIZE_LEGACY_POSITIONAL_INPUTS="$(python -c 'import json, sys; print(",".join(map(str, json.load(open(sys.argv[1]))["normalized"])))' "$RUNNER_TEMP/kive-upgrade-fixture.json")"
+          python manage.py migrate --noinput
+          unset KIVE_MIGRATE_NORMALIZE_LEGACY_POSITIONAL_INPUTS
+          python manage.py migrate --check
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          PYTHONPATH="$PWD" python ../utils/check_release_upgrade.py \
+            verify "$RUNNER_TEMP/kive-upgrade-fixture.json"
+      - name: Exercise migration failure and rollback cases
+        if: matrix.preapply-0021 == 'yes'
+        working-directory: kive
+        run: python manage.py test container.upgrade_migration_checks --settings=kive.settings_test_pg --noinput
+
   build-vm-smoke:
     name: Smoke test utils/dev build-vm
     runs-on: ubuntu-24.04
